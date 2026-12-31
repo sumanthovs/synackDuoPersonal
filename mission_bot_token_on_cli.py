@@ -8,7 +8,9 @@ import argparse
 # Suppress only the single InsecureRequestWarning from urllib3 needed for `verify=False`.
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-def get_task(token, proxies):
+MISSION_PAGE_SIZE = 20
+
+def get_task(token, proxies, page=1):
     """Performs GET request to retrieve tasks."""
     url = "https://platform.synack.com/api/tasks/v2/tasks"
     headers = {
@@ -16,9 +18,9 @@ def get_task(token, proxies):
         "Content-Type": "application/json"
     }
     params = {
-        "perPage": 20,
+        "perPage": MISSION_PAGE_SIZE,
         "viewed": "true",
-        "page": 1,
+        "page": page,
         "status": "PUBLISHED",
         "sort": "CLAIMABLE",
         "sortDir": "DESC",
@@ -26,6 +28,29 @@ def get_task(token, proxies):
     }
     response = requests.get(url, headers=headers, params=params, proxies=proxies, verify=False)
     return response
+
+def get_all_tasks(token, proxies):
+    page = 1
+    tasks = {}
+    seen_pages = set()
+    while True:
+        response = get_task(token, proxies, page)
+        if response.status_code != 200:
+            return response, []
+
+        batch = response.json()
+        ids = tuple(task["id"] for task in batch)
+        if ids in seen_pages:
+            print(f"Mission API repeated page contents on page {page}.")
+            break
+        seen_pages.add(ids)
+        for task in batch:
+            tasks[task["id"]] = task
+        if len(batch) < MISSION_PAGE_SIZE:
+            break
+        page += 1
+
+    return response, list(tasks.values())
 
 def post_claim_task(token, task_info, proxies):
     """Performs POST request to claim a specific task."""
@@ -120,7 +145,7 @@ def main(token):
     target_thread.start()
 
     while True:
-        get_response = get_task(token, proxies)
+        get_response, tasks = get_all_tasks(token, proxies)
 
         if get_response.status_code == 401:
             token = refresh_token()  # Handle token expiration
@@ -134,7 +159,6 @@ def main(token):
             continue
         
         elif get_response.status_code == 200:
-            tasks = get_response.json()
             for task in tasks:
                 post_response = post_claim_task(token, task, proxies)
                 
@@ -157,8 +181,7 @@ def main(token):
                     # Break out of the for-loop for tasks
                     break
 
-                # Changed from 5 seconds to 11 seconds
-                time.sleep(11)
+                time.sleep(5)
         
         else:
             print(f"Failed to retrieve tasks. Status code: {get_response.status_code}")
